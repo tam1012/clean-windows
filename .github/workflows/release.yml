@@ -1,0 +1,78 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish self-contained win-x64
+        shell: pwsh
+        run: |
+          dotnet publish src/CleanWindows/CleanWindows.csproj -c Release -r win-x64 --self-contained true -o dist/CleanWindows
+
+      - name: Run built-in selftest
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:TEMP "selftest.txt"
+          $p = Start-Process -FilePath "dist/CleanWindows/CleanWindows.exe" -ArgumentList @("--selftest", $out) -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "CleanWindows exited with code $($p.ExitCode)" }
+          $content = Get-Content $out -Encoding UTF8
+          $content | ForEach-Object { Write-Host $_ }
+          if ($content[0] -ne "TẤT CẢ ĐẠT") { throw "Selftest failed!" }
+
+      - name: Package release zip & checksum
+        shell: pwsh
+        run: |
+          Copy-Item README.md, LICENSE dist/CleanWindows/
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_RUN_NUMBER)" }
+          $zip = "dist/CleanWindows-$tag-win-x64.zip"
+          Compress-Archive -Path dist/CleanWindows/* -DestinationPath $zip -Force
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $(Split-Path $zip -Leaf)" | Set-Content -Path dist/SHA256SUMS.txt -Encoding ascii
+          echo "ZIP_PATH=$zip" >> $env:GITHUB_ENV
+          echo "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CleanWindows-win-x64
+          path: |
+            ${{ env.ZIP_PATH }}
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $notes = @"
+          ## Clean Windows $($env:RELEASE_TAG)
+
+          Bản chạy trực tiếp cho Windows 10 / 11 (64-bit), không cần cài đặt thêm .NET runtime.
+
+          ### Cách dùng nhanh
+          1. Tải file ``$(Split-Path $env:ZIP_PATH -Leaf)`` bên dưới và giải nén vào một thư mục (ví dụ ``D:\Tools\CleanWindows``).
+          2. Chạy ``CleanWindows.exe`` và chọn **Yes** khi Windows hỏi quyền Administrator.
+          3. Nếu Windows SmartScreen hiện cảnh báo *"Windows protected your PC"* (do bản miễn phí chưa có chữ ký số trả phí), bấm **More info → Run anyway** (hoặc tự kiểm chứng bằng cách build từ mã nguồn).
+
+          ### Kiểm chứng tự động trên GitHub Actions
+          - Đã chạy ``CleanWindows.exe --selftest`` trực tiếp trên runner ``windows-latest``: **TẤT CẢ ĐẠT**.
+          "@
+          gh release create "$($env:RELEASE_TAG)" "$($env:ZIP_PATH)" dist/SHA256SUMS.txt --title "Clean Windows $($env:RELEASE_TAG)" --notes "$notes"

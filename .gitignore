@@ -1,0 +1,22 @@
+# Build outputs & published app
+app/
+dist/
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+
+# Runtime / machine-specific data (never commit)
+backups/
+logs/
+tools/
+rules/
+*.log
+*.bak
+
+# Local tooling / agent scratch
+.mimosa/
+.video_agent/
+Thumbs.db
+desktop.ini
